@@ -15,3 +15,9 @@ print(receipt.sha256, receipt.version)
 ```
 
 Use a new object key for every checkpoint. The publisher sends `If-None-Match: *`, refuses redirects and non-HTTPS URLs, requires a success status, and returns the response version/ETag when supplied. The destination, not this client, must enforce retention and reject overwrite or deletion. Keep presigned URLs and receipts out of planner context and audit payloads.
+
+## Local conformance tests
+
+`tests/test_checkpoint_publisher_server.py` runs the publisher against an in-process HTTPS server with an in-memory immutable store. It uses no credentials or external network and checks canonical bytes, the first write and same-key overwrite rejection, redirects and server errors failing closed, receipt capture, and that the client does not log a dummy pre-authorized query value.
+
+This harness tests the client's request and response handling. It does not prove that a real provider enforces conditional writes, retention, or deletion controls, or that the store is administered independently. Verify those properties against the actual provider and account setup.
