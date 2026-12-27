@@ -533,7 +533,6 @@ class AuditLog:
             # This MAC authenticates redacted audit data with the independent OS-held key;
             # it is not password storage or password hashing.
 
-            # codeql[py/weak-sensitive-data-hashing]
             clean["hash"] = hmac.new(key, _canonical(clean), hashlib.sha256).hexdigest()
             handle.seek(0, os.SEEK_END)
             handle.write((json.dumps(clean, ensure_ascii=False) + "\n").encode())
