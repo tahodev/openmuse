@@ -476,20 +476,14 @@ class AuditLog:
     """Append-only keyed audit chain.
 
     ``key_store`` defaults to the OS credential store (or OPENMUSE_AUDIT_KEY_FILE
-    when explicitly set) and fails closed when no store is available. Use
-    ``AuditLog.legacy(path)`` only to reproduce the pre-keying unkeyed format in
-    compatibility tests and migrations.
+    when explicitly set) and fails closed when no store is available. Legacy chains
+    remain readable by ``verify_chain``, but this writer always requires a key and
+    cannot produce new unkeyed records.
     """
 
-    def __init__(self, path: Path, key_store: AuditKeyStore | None = None, _legacy: bool = False):
+    def __init__(self, path: Path, key_store: AuditKeyStore | None = None):
         self.path = path
         self._key_store = key_store
-        self._legacy = _legacy
-
-    @classmethod
-    def legacy(cls, path: Path) -> "AuditLog":
-        """Write the pre-keying unkeyed SHA-256 format; never for production use."""
-        return cls(path, _legacy=True)
 
     def _keys(self) -> tuple[str, bytes]:
         if self._key_store is None:
@@ -503,7 +497,7 @@ class AuditLog:
             # would otherwise land in the record and break verification.
             raise ValueError(f"audit record must not set reserved field(s): {', '.join(sorted(reserved))}")
         # Resolve the key before touching the file: no key, no record, no file.
-        keys = None if self._legacy else self._keys()
+        keys = self._keys()
         for attempt in range(4):
             try:
                 self._append_once(record, keys)
@@ -517,7 +511,7 @@ class AuditLog:
                     raise
                 time.sleep(0.05 * (attempt + 1))
 
-    def _append_once(self, record: dict[str, Any], keys: tuple[str, bytes] | None) -> None:
+    def _append_once(self, record: dict[str, Any], keys: tuple[str, bytes]) -> None:
         with contextlib.ExitStack() as stack:
             try:
                 handle = stack.enter_context(_append_stream(self.path))
@@ -533,13 +527,13 @@ class AuditLog:
             last = _last_record(handle)
             clean = redact(record)
             clean["previous_hash"] = last["hash"] if last else ZERO
-            if keys is None:
-                clean["hash"] = hashlib.sha256(_canonical(clean)).hexdigest()
-            else:
-                key_id, key = keys
-                clean["chain"] = KEYED_ALGORITHM
-                clean["key_id"] = key_id
-                clean["hash"] = hmac.new(key, _canonical(clean), hashlib.sha256).hexdigest()
+            key_id, key = keys
+            clean["chain"] = KEYED_ALGORITHM
+            clean["key_id"] = key_id
+            # This MAC authenticates redacted audit data with the independent OS-held key;
+            # it is not password storage or password hashing.
+
+            clean["hash"] = hmac.new(key, _canonical(clean), hashlib.sha256).hexdigest()
             handle.seek(0, os.SEEK_END)
             handle.write((json.dumps(clean, ensure_ascii=False) + "\n").encode())
             handle.flush()

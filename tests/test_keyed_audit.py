@@ -47,6 +47,19 @@ def read_records(path: Path):
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
+def append_legacy_record(path: Path, record: dict):
+    """Build a historical unkeyed-chain fixture without production writer code."""
+    lines = path.read_text().splitlines() if path.exists() else []
+    previous_hash = json.loads(lines[-1])["hash"] if lines else "0" * 64
+    stored = dict(record)
+    stored["previous_hash"] = previous_hash
+    stored["hash"] = hashlib.sha256(
+        json.dumps(stored, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    ).hexdigest()
+    with path.open("a") as handle:
+        handle.write(json.dumps(stored, ensure_ascii=False) + "\n")
+
+
 def forge_append(path: Path, record: dict):
     """Attacker with file write but no key recomputes a plain SHA-256 link."""
     lines = path.read_text().splitlines()
@@ -153,18 +166,16 @@ def test_missing_store_fails_verification_closed(tmp_path, monkeypatch):
 
 def test_legacy_chain_still_verifies_without_key(tmp_path, monkeypatch):
     monkeypatch.delenv(KEY_FILE_ENV)
-    log = AuditLog.legacy(tmp_path / "audit")
-    log.append({"event": "old-one"})
-    log.append({"event": "old-two"})
+    append_legacy_record(tmp_path / "audit", {"event": "old-one"})
+    append_legacy_record(tmp_path / "audit", {"event": "old-two"})
     assert verify_chain(tmp_path / "audit") == (True, 2, None)
     assert "chain" not in read_records(tmp_path / "audit")[0]
 
 
 def test_mixed_legacy_then_keyed_chain_verifies(tmp_path):
     path = tmp_path / "audit"
-    legacy = AuditLog.legacy(path)
-    legacy.append({"event": "legacy-one"})
-    legacy.append({"event": "legacy-two"})
+    append_legacy_record(path, {"event": "legacy-one"})
+    append_legacy_record(path, {"event": "legacy-two"})
     store = MemoryAuditKeys()
     keyed = AuditLog(path, key_store=store)
     keyed.append({"event": "keyed-one"})
@@ -182,7 +193,7 @@ def test_mixed_legacy_then_keyed_chain_verifies(tmp_path):
 
 
 def test_require_keyed_rejects_legacy_and_mixed(tmp_path):
-    AuditLog.legacy(tmp_path / "audit").append({"event": "old"})
+    append_legacy_record(tmp_path / "audit", {"event": "old"})
     ok, _, error = verify_chain(tmp_path / "audit", require_keyed=True)
     assert not ok and error == "record is not keyed"
 
@@ -317,14 +328,8 @@ def test_append_rejects_reserved_fields(tmp_path, field):
     assert not (tmp_path / "audit").exists()
 
 
-def test_legacy_writer_also_rejects_reserved_fields(tmp_path):
-    # The pre-keying SHA writer shared the hole: an injected chain/key_id made
-    # a legacy record verify as keyed and fail. The reject covers both writers.
-    log = AuditLog.legacy(tmp_path / "audit")
-    with pytest.raises(ValueError, match="reserved field"):
-        log.append({"event": "x", "chain": "hmac-sha256", "key_id": "0" * 16})
-    log.append({"event": "clean"})
-    assert verify_chain(tmp_path / "audit") == (True, 1, None)
+def test_legacy_writer_is_not_exposed():
+    assert not hasattr(AuditLog, "legacy")
 
 
 # --- Finding: WinError 32 retry is limited to handle acquisition -----------
